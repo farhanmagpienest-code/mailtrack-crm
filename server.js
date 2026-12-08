@@ -83,14 +83,28 @@ async function initDb() {
   })();
   return initPromise;
 }
+function tokenKey() { return crypto.createHash('sha256').update(secret).digest(); }
+function encryptTokens(tokens) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', tokenKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(tokens), 'utf8'), cipher.final()]);
+  return { encrypted: true, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64') };
+}
+function decryptTokens(record) {
+  if (!record) return null;
+  if (!record.encrypted) return record; // migrate older unencrypted records on next token refresh
+  const decipher = crypto.createDecipheriv('aes-256-gcm', tokenKey(), Buffer.from(record.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(record.tag, 'base64'));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(record.data, 'base64')), decipher.final()]).toString('utf8'));
+}
 async function loadTokens(email) {
   await initDb();
   const rows = await sql`SELECT value FROM settings WHERE key = ${'tokens:' + email}`;
-  return rows[0]?.value || null;
+  return decryptTokens(rows[0]?.value || null);
 }
 async function saveTokens(email, tokens) {
   await initDb();
-  await sql`INSERT INTO settings(key,value) VALUES(${'tokens:' + email},${JSON.stringify(tokens)}::jsonb)
+  await sql`INSERT INTO settings(key,value) VALUES(${'tokens:' + email},${JSON.stringify(encryptTokens(tokens))}::jsonb)
     ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`;
 }
 async function gmailFor(email) {
